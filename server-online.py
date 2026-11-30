@@ -39,6 +39,7 @@ BASE = "https://visa.mofa.gov.sa"
 PAGE = BASE + "/visaperson/getapplicantdata"
 HOME = BASE + "/"
 SEARCH_URL = BASE + "/Home/SearchVisa"
+MED_PAGE = BASE + "/VisaPerson/CheckMedicalResult"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
 UA = (
@@ -73,6 +74,8 @@ _lock = threading.Lock()
 _state = {"token": None, "key": None}
 # KSA visa check (homepage "Query" form) রাখে আলাদা state — মূল applicant form-এর token-এর সাথে মিশবে না
 _ksa_state = {"key": None}
+# MOFA medical certificate issuance check (VisaPerson/CheckMedicalResult)
+_med_state = {"token": None, "key": None}
 
 
 def _request(url, data=None, referer=None, content_type=None):
@@ -112,6 +115,20 @@ def refresh_ksa_form():
             raise RuntimeError("homepage captcha key not found - the site HTML probably changed")
         _ksa_state["key"] = m_key.group(1)
         return {"captchaKey": _ksa_state["key"]}
+
+
+def refresh_med_form():
+    """CheckMedicalResult GET → নতুন antiforgery token + captcha key।"""
+    with _lock:
+        with _request(MED_PAGE, referer=MED_PAGE) as resp:
+            html = resp.read().decode("utf-8", "replace")
+        m_token = _token_re.search(html)
+        m_key = _captcha_re.search(html)
+        if not m_token or not m_key:
+            raise RuntimeError("medical token/captcha not found - the site HTML probably changed")
+        _med_state["token"] = m_token.group(1)
+        _med_state["key"] = m_key.group(1)
+        return {"token": _med_state["token"], "captchaKey": _med_state["key"]}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -166,6 +183,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if url.path == "/api/ksa/form":
             try:
                 return self._json(refresh_ksa_form())
+            except Exception as exc:  # noqa: BLE001
+                return self._json({"error": str(exc)}, 502)
+
+        if url.path == "/api/med/form":
+            try:
+                return self._json(refresh_med_form())
             except Exception as exc:  # noqa: BLE001
                 return self._json({"error": str(exc)}, 502)
 
@@ -288,10 +311,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json({"error": str(exc)}, 502)
         return self._json({"ok": True, "status": status, "html": html, "url": target})
 
+    def _med_search(self):
+        """CheckMedicalResult: AppNo + PassportNo + Captcha + token -> result HTML."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"error": "bad json: %s" % exc}, 400)
+
+        if not _med_state["token"]:
+            try:
+                refresh_med_form()
+            except Exception as exc:  # noqa: BLE001
+                return self._json({"error": str(exc)}, 502)
+
+        form = {
+            "AppNo": str(payload.get("AppNo", "")).strip(),
+            "PassportNo": str(payload.get("PassportNo", "")).strip(),
+            "Captcha": str(payload.get("Captcha", "")).strip(),
+            "__RequestVerificationToken": _med_state["token"],
+        }
+        missing = [k for k in ("AppNo", "PassportNo", "Captcha") if not form[k]]
+        if missing:
+            return self._json({"error": "missing fields: " + ", ".join(missing)}, 400)
+
+        data = urllib.parse.urlencode(form).encode("utf-8")
+        try:
+            with _request(MED_PAGE, data=data, referer=MED_PAGE) as resp:
+                html = resp.read().decode("utf-8", "replace")
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            return self._json({"error": "MOFA HTTP %s" % exc.code}, 502)
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"error": str(exc)}, 502)
+
+        _med_state["token"] = None
+        _med_state["key"] = None
+        return self._json({"ok": True, "status": status, "html": html})
+
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
         if url.path == "/api/ksa/search":
             return self._ksa_search()
+        if url.path == "/api/med/search":
+            return self._med_search()
         if url.path != "/api/search":
             return self._json({"error": "not found"}, 404)
 
