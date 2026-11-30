@@ -580,8 +580,21 @@
     await loadKsaCaptcha();
     selectTab("ksa");
     showToast(appNo
-      ? "Passport + application filled — type the KSA captcha"
-      : "Passport filled — type application no. + KSA captcha");
+      ? "KSA + MOFA update filled — type the captcha"
+      : "Passport filled — type application no. + captcha");
+  }
+
+  // Mofa সার্চের পর MOFA update-এও AppNo + Passport auto-fill — captcha সবসময় হাতে লিখতে হবে
+  async function autoFillMedFromMofa(passportNumber) {
+    const appNo = findMofaApplicationNo();
+    if (appNo) $("medAppNo").value = appNo;
+    $("medPassport").value = (passportNumber || "").trim().toUpperCase();
+    $("medCaptcha").value = "";
+    await loadMedCaptcha();
+    showToast(appNo
+      ? "MOFA update filled — type the captcha"
+      : "Passport filled — add application no. + captcha");
+    return appNo;
   }
 
   let offlineShown = false;
@@ -1096,6 +1109,7 @@ ${lean ? `<style>
         body: JSON.stringify(payload)
       });
       await renderResult(res.html, new Date().toLocaleTimeString());
+      await autoFillMedFromMofa(payload.PassportNumber);
       await maybeAutoKsa(payload.PassportNumber);
     } catch (err) {
       $("resultCard").classList.add("show");
@@ -1536,8 +1550,8 @@ ${lean ? `<style>
   // debug hook (handy when the portal changes its result markup)
   window.__ksaDebug = {
     renderResult, renderKsaPair, selectKsaView, fitKsaPanes, sanitize, translateTree,
-    LABELS, loadKsaCaptcha, submitKsa, autoFillKsaFromMofa, findMofaApplicationNo,
-    maybeAutoKsa, mofaIssuedVisaInfo,
+    LABELS, loadKsaCaptcha, submitKsa, autoFillKsaFromMofa, autoFillMedFromMofa,
+    findMofaApplicationNo, maybeAutoKsa, mofaIssuedVisaInfo,
     get lastResult() { return lastResult; }
   };
 
