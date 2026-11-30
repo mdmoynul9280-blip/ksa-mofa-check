@@ -182,6 +182,7 @@
   <nav class="tabs" id="mainTabs">
     <button type="button" class="tab active" id="tabMofa" data-tab="mofa" aria-selected="true">Mofa check</button>
     <button type="button" class="tab" id="tabKsa" data-tab="ksa" aria-selected="false">KSA visa check</button>
+    <button type="button" class="tab" id="tabMed" data-tab="med" aria-selected="false">Mofa update</button>
   </nav>
 
   <div id="bannerHost"></div>
@@ -308,6 +309,43 @@
     </div>
   </section>
 
+  <section id="medPanel" class="card tab-panel" hidden>
+    <h3>MOFA update</h3>
+    <h4>Check issuance of medical certificate</h4>
+    <p class="hint">Official MOFA page: <code>visa.mofa.gov.sa/VisaPerson/CheckMedicalResult</code> — captcha must be typed by hand.</p>
+    <form id="medForm" class="ksa-form" autocomplete="off" novalidate>
+      <div class="field">
+        <label for="medAppNo">Application Number</label>
+        <input id="medAppNo" name="AppNo" class="ctl mono" placeholder="Application Number"
+               autocomplete="off" spellcheck="false" required>
+      </div>
+      <div class="field">
+        <label for="medPassport">Passport Number</label>
+        <input id="medPassport" name="PassportNo" class="ctl mono" placeholder="Passport Number"
+               autocomplete="off" spellcheck="false" required>
+      </div>
+      <div class="field wide">
+        <label for="medCaptcha">Captcha <span class="opt">must be typed by hand</span></label>
+        <div class="captcha-row">
+          <div class="captcha-box" id="medCaptchaBox">
+            <div class="ph" id="medCaptchaPh">Image appears when the server is running</div>
+          </div>
+          <input id="medCaptcha" name="Captcha" class="ctl mono" maxlength="6" placeholder="6 characters"
+                 style="max-width:220px" spellcheck="false" autocomplete="off" required>
+          <button type="button" class="btn icon" id="medBtnRefresh" title="New captcha">⟳</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit" class="btn primary" id="medBtnSearch">Search</button>
+        <a class="btn" href="https://visa.mofa.gov.sa/VisaPerson/CheckMedicalResult" target="_blank" rel="noopener">Official site ↗</a>
+      </div>
+    </form>
+  </section>
+
+  <section class="card" id="medResultCard" hidden>
+    <div id="medResultHost"></div>
+  </section>
+
   <div id="toast" role="status" aria-live="polite"></div>
 
   <p class="foot-note" style="text-align:center;margin-top:22px">
@@ -332,6 +370,9 @@
   let ksaBusy = false;
   let ksaResultShown = false;
   let ksaView = "both";
+  let medFormReady = false;
+  let medBusy = false;
+  let medResultShown = false;
 
   // ---------- dropdowns ----------
   function label(item) {
@@ -473,6 +514,25 @@
       $("ksaCaptcha").value = "";
     } catch (err) {
       ksaFormReady = false;
+      box.innerHTML = '<div class="ph">Captcha needs the<br>local server</div>';
+      showOfflineHelp(String(err.message || err));
+    }
+  }
+
+  async function loadMedCaptcha() {
+    const box = $("medCaptchaBox");
+    try {
+      const data = await apiJson("/api/med/form");
+      medFormReady = true;
+      box.innerHTML = "";
+      const img = new Image();
+      img.alt = "captcha";
+      img.src = "/api/captcha?k=" + encodeURIComponent(data.captchaKey) + "&r=" + Math.random();
+      img.onerror = () => { box.innerHTML = '<div class="ph">Image failed<br>click ⟳</div>'; };
+      box.appendChild(img);
+      $("medCaptcha").value = "";
+    } catch (err) {
+      medFormReady = false;
       box.innerHTML = '<div class="ph">Captcha needs the<br>local server</div>';
       showOfflineHelp(String(err.message || err));
     }
@@ -1262,6 +1322,96 @@ ${lean ? `<style>
     }
   }
 
+  function medMessage(kind, icon, html) {
+    medResultShown = true;
+    $("medResultCard").hidden = $("tabMed").getAttribute("aria-selected") !== "true";
+    $("medResultHost").innerHTML =
+      '<div class="banner ' + kind + '"><span class="icon">' + icon + '</span><div>' + html + '</div></div>';
+  }
+
+  function extractMedResult(html) {
+    try {
+      const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
+      const text = (doc.body ? doc.body.innerText : "").replace(/\s+/g, " ").trim();
+      const notes = Array.from(doc.querySelectorAll(".note p, .alert, .validation-summary-errors, .field-validation-error"))
+        .map(el => (el.innerText || "").replace(/\s+/g, " ").trim()).filter(Boolean);
+      const joinedNotes = notes.join(" ");
+      const hay = (joinedNotes + " " + text).replace(/\s+/g, " ").trim();
+
+      const okAlert = notes.find(n => /تم\s*اصدار\s*الشهادة\s*الصحية|Medical Certificate has been iss(?:ue|e)d|Medical certificate has been iss(?:ue|e)d/i.test(n));
+      if (okAlert || /تم\s*اصدار\s*الشهادة\s*الصحية|Medical Certificate has been iss(?:ue|e)d|Medical certificate has been iss(?:ue|e)d/i.test(hay))
+        return { ok: true, msg: "Update — Medical Certificate has been issued for this application." };
+      if (/No Medical Certificate found|لم يتم العثور على شهادة صحية|Medical certificate has not been issued|لم\s*يتم\s*اصدار\s*الشهادة\s*الصحية|not issued/i.test(hay))
+        return { ok: false, msg: "No — No Medical Certificate found in Embassy." };
+      if (/Something went wrong|عفوا حدث خطأ|حدث خطأ/i.test(hay))
+        return { ok: false, msg: "Something went wrong please try again." };
+      if (/رمز الصورة|captcha/i.test(hay) && /wrong|invalid|incorrect|خطأ|غير صحيح/i.test(hay))
+        return { ok: false, msg: "Image code (captcha) is wrong." };
+
+      const ignore = /Verification of health certificate issuance|التأكد من اصدار الشهادة الصحية/i;
+      const interesting = notes.find(l => !ignore.test(l) && l.length < 220)
+        || (doc.body ? doc.body.innerText : "").split(/\n+/).map(s => s.replace(/\s+/g, " ").trim())
+            .find(l => l && !ignore.test(l) && /شهادة|medical|certificate|اصدار|issued/i.test(l) && l.length < 220);
+      return { ok: false, msg: interesting || "No clear result message found." };
+    } catch {
+      return { ok: false, msg: "Could not parse result." };
+    }
+  }
+
+  async function submitMed(event) {
+    event.preventDefault();
+    if (medBusy) return;
+
+    const payload = {
+      AppNo: $("medAppNo").value.trim().toUpperCase(),
+      PassportNo: $("medPassport").value.trim().toUpperCase(),
+      Captcha: $("medCaptcha").value.trim()
+    };
+    const missing = [];
+    if (!payload.AppNo) missing.push("application number");
+    if (!payload.PassportNo) missing.push("passport number");
+    if (!payload.Captcha) missing.push("captcha");
+    if (missing.length) {
+      medMessage("warn", "✏️", "Please fill in: <b>" + missing.join(", ") + "</b>");
+      return;
+    }
+    if (!medFormReady) {
+      medMessage("warn", "⚙️", "Captcha needs the local server — start <code>start.bat</code> and reload this tab.");
+      return;
+    }
+
+    medBusy = true;
+    const btn = $("medBtnSearch");
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Searching…';
+
+    try {
+      const res = await apiJson("/api/med/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const msg = translateMessage(res.message || "Search failed");
+        medMessage("warn", "⚠️", escapeHtml(msg));
+        return;
+      }
+      const result = extractMedResult(res.html);
+      medMessage(result.ok ? "ok" : "warn", result.ok ? "✅" : "⚠️",
+        "<b>" + escapeHtml(result.msg) + "</b><div style='margin-top:6px;color:#5f6f67;font-size:13px'>App: <code>" +
+        escapeHtml(payload.AppNo) + "</code> · Passport: <code>" + escapeHtml(payload.PassportNo) + "</code></div>");
+    } catch (err) {
+      medMessage("err", "⚠️", escapeHtml(String(err.message || err)));
+    } finally {
+      medBusy = false;
+      btn.disabled = false;
+      btn.innerHTML = original;
+      loadMedCaptcha();
+      $("medCaptcha").focus();
+    }
+  }
+
   function saveState(payload) {
     try {
       localStorage.setItem(STORE, JSON.stringify({
@@ -1304,17 +1454,23 @@ ${lean ? `<style>
   // local-only tabs: Mofa check / KSA visa check — ফলাফল নিজ নিজ card-এ দেখানো হয়
   function selectTab(name) {
     const mofa = name === "mofa";
+    const ksa = name === "ksa";
+    const med = name === "med";
     $("tabMofa").classList.toggle("active", mofa);
-    $("tabKsa").classList.toggle("active", !mofa);
+    $("tabKsa").classList.toggle("active", ksa);
+    $("tabMed").classList.toggle("active", med);
     $("tabMofa").setAttribute("aria-selected", String(mofa));
-    $("tabKsa").setAttribute("aria-selected", String(!mofa));
+    $("tabKsa").setAttribute("aria-selected", String(ksa));
+    $("tabMed").setAttribute("aria-selected", String(med));
     $("searchCard").hidden = !mofa;
     $("bannerHost").hidden = !mofa;
     $("resultCard").hidden = !mofa;
-    $("ksaPanel").hidden = mofa;
-    $("ksaResultCard").hidden = !( !mofa && ksaResultShown );
+    $("ksaPanel").hidden = !ksa;
+    $("ksaResultCard").hidden = !(ksa && ksaResultShown);
+    $("medPanel").hidden = !med;
+    $("medResultCard").hidden = !(med && medResultShown);
     document.querySelectorAll(".foot-note").forEach((el) => { el.hidden = !mofa; });
-    if (!mofa) fitKsaPanes();
+    if (ksa) fitKsaPanes();
   }
 
   // ---------- init ----------
@@ -1332,12 +1488,15 @@ ${lean ? `<style>
 
     $("tabMofa").addEventListener("click", () => selectTab("mofa"));
     $("tabKsa").addEventListener("click", () => selectTab("ksa"));
+    $("tabMed").addEventListener("click", () => selectTab("med"));
 
     $("form").addEventListener("submit", submit);
     $("btnRefresh").addEventListener("click", loadCaptcha);
     $("btnCopy").addEventListener("click", copyData);
     $("ksaForm").addEventListener("submit", submitKsa);
     $("ksaBtnRefresh").addEventListener("click", loadKsaCaptcha);
+    $("medForm").addEventListener("submit", submitMed);
+    $("medBtnRefresh").addEventListener("click", loadMedCaptcha);
     $("ksaCompare").addEventListener("click", (e) => {
       const btn = e.target.closest(".pane-actions button[data-act]");
       if (!btn) return;
@@ -1366,9 +1525,12 @@ ${lean ? `<style>
     upper("passport");
     upper("ksaApplicationNumber");
     upper("ksaPassportNumber");
+    upper("medAppNo");
+    upper("medPassport");
 
     loadCaptcha();
     loadKsaCaptcha();
+    loadMedCaptcha();
   }
 
   // debug hook (handy when the portal changes its result markup)
